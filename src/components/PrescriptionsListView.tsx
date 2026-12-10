@@ -32,7 +32,8 @@ export function PrescriptionsListView({
         rx.rxNumber.toLowerCase().includes(q) ||
         (rx.patientName ?? "").toLowerCase().includes(q) ||
         (rx.patientCode ?? "").toLowerCase().includes(q) ||
-        (rx.diagnosis ?? "").toLowerCase().includes(q)
+        (rx.diagnosis ?? "").toLowerCase().includes(q) ||
+        (rx.consultationSummary ?? "").toLowerCase().includes(q)
       );
     });
   }, [prescriptions, search, statusFilter]);
@@ -115,8 +116,15 @@ export function PrescriptionsListView({
                       <div className="font-medium text-slate-900">{rx.patientName}</div>
                       <div className="text-xs font-mono text-slate-500 tabular-nums">{rx.patientCode}</div>
                     </td>
-                    <td className="py-3 px-4 text-slate-700 max-w-xs truncate">
-                      {rx.diagnosis || rx.chiefComplaints || "—"}
+                    <td className="py-3 px-4 text-slate-700 max-w-sm">
+                      <div className="font-medium text-slate-900 truncate">
+                        {rx.diagnosis || rx.chiefComplaints || "—"}
+                      </div>
+                      {rx.consultationSummary && (
+                        <div className="text-xs text-slate-500 line-clamp-1 mt-0.5">
+                          {rx.consultationSummary}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3 px-4 tabular-nums text-slate-700">
                       {(rx.medicines ?? []).length}

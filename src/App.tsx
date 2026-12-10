@@ -36,6 +36,7 @@ import type {
   DrugMaster,
   FollowUp,
   Patient,
+  PatientConsultationSummary,
   Prescription,
   PrescriptionTemplate,
 } from "./types";
@@ -65,6 +66,9 @@ function AppShell() {
   const [templates, setTemplates] = useState<PrescriptionTemplate[]>([]);
   const [attachments, setAttachments] = useState<AttachmentMeta[]>([]);
   const [followUps, setFollowUps] = useState<FollowUp[]>([]);
+  const [patientSummaries, setPatientSummaries] = useState<
+    Record<string, PatientConsultationSummary>
+  >({});
 
   const [activeNav, setActiveNav] = useState<NavKey>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -93,6 +97,7 @@ function AppShell() {
     setAuthenticated(false);
     setClinic(null);
     setMember(null);
+    setPatientSummaries({});
     setActiveNav("dashboard");
   }, []);
 
@@ -114,6 +119,7 @@ function AppShell() {
       setTemplates(bundle.templates);
       setAttachments(bundle.attachments);
       setFollowUps(bundle.followUps);
+      setPatientSummaries(bundle.patientSummaries ?? {});
       setAuthenticated(true);
     } catch (err) {
       notify(
@@ -381,7 +387,7 @@ function AppShell() {
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
-                <span>New Rx</span>
+                <span>New Voice Rx</span>
               </button>
             )}
           </div>
@@ -395,6 +401,7 @@ function AppShell() {
               appointments={appointments}
               prescriptions={prescriptions}
               followUps={followUps}
+              patientSummaries={patientSummaries}
               onNavigate={(tab) => {
                 if (tab === "editor") {
                   openBlankEditor();
@@ -418,6 +425,10 @@ function AppShell() {
               patients={patients}
               prescriptions={prescriptions}
               attachments={attachments}
+              patientSummaries={patientSummaries}
+              onSummaryUpdated={(summary) =>
+                setPatientSummaries((prev) => ({ ...prev, [summary.patientId]: summary }))
+              }
               onRefresh={refreshData}
               onStartPrescription={(pat) => openBlankEditor(pat, null)}
               onReusePrescription={reusePrescriptionAsDraft}
@@ -448,6 +459,8 @@ function AppShell() {
               clinic={clinic}
               member={member}
               patients={patients}
+              prescriptions={prescriptions}
+              patientSummaries={patientSummaries}
               drugs={drugs}
               diagnoses={diagnoses}
               attachments={attachments}

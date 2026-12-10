@@ -10,6 +10,7 @@ import type {
   DrugMaster,
   FollowUp,
   Patient,
+  PatientConsultationSummary,
   Prescription,
   PrescriptionRevision,
   PrescriptionTemplate,
@@ -35,6 +36,7 @@ export interface ClinicDb {
   templates: PrescriptionTemplate[];
   attachments: AttachmentMeta[];
   followUps: FollowUp[];
+  patientSummaries: Record<string, PatientConsultationSummary>;
 }
 
 export function getDataDir(): string {
@@ -163,6 +165,7 @@ function createInitialDb(): ClinicDb {
     templates: starterTemplates,
     attachments: [],
     followUps: [],
+    patientSummaries: {},
   };
 }
 
@@ -174,6 +177,9 @@ export function readDb(): ClinicDb {
     if (fs.existsSync(filePath)) {
       const raw = fs.readFileSync(filePath, "utf8");
       const parsed = JSON.parse(raw) as ClinicDb;
+      if (!parsed.patientSummaries) {
+        parsed.patientSummaries = {};
+      }
       memoryFallback = parsed;
       return parsed;
     }

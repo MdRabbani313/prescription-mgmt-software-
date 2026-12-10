@@ -2,17 +2,20 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Download,
   FileText,
   History,
   Mic,
-  MicOff,
   Plus,
   Printer,
+  RotateCcw,
   Share2,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   Upload,
   X,
@@ -20,12 +23,14 @@ import {
 import {
   deleteAttachment,
   downloadAttachment,
+  generatePatientSummaryAi,
   loadPrescriptionRevisions,
   newId,
   runSafetyCheckAi,
   savePrescription,
   structureConsultationAi,
   uploadAttachment,
+  voiceToPrescriptionAi,
 } from "../lib/apiClient";
 import type {
   AISafetyCheckResult,
@@ -38,6 +43,7 @@ import type {
   DrugMaster,
   MedicineItem,
   Patient,
+  PatientConsultationSummary,
   Prescription,
   PrescriptionRevision,
   SafetyAlert,
@@ -48,6 +54,8 @@ interface PrescriptionEditorViewProps {
   clinic: Clinic;
   member: ClinicMember;
   patients: Patient[];
+  prescriptions: Prescription[];
+  patientSummaries: Record<string, PatientConsultationSummary>;
   drugs: DrugMaster[];
   diagnoses: DiagnosisMaster[];
   attachments: AttachmentMeta[];
@@ -96,6 +104,23 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
+interface FormSnapshot {
+  chiefComplaints: string;
+  symptoms: string;
+  medicalHistorySnapshot: string;
+  clinicalExamination: string;
+  vitals: Vitals;
+  diagnosis: string;
+  icd10Code: string;
+  medicines: MedicineItem[];
+  investigationsText: string;
+  clinicalAdvice: string;
+  dietInstructions: string;
+  followUpDate: string;
+  doctorNotes: string;
+  consultationSummary: string;
+}
+
 function emptyMedicine(): MedicineItem {
   return {
     id: newId("med"),
@@ -113,10 +138,18 @@ function emptyMedicine(): MedicineItem {
   };
 }
 
+function formatTimer(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 export function PrescriptionEditorView({
   clinic,
   member,
   patients,
+  prescriptions,
+  patientSummaries,
   drugs,
   diagnoses,
   attachments,
@@ -137,7 +170,11 @@ export function PrescriptionEditorView({
   const [approvedByUid, setApprovedByUid] = useState<string>(initialPrescription?.approvedByUid ?? "");
 
   const [selectedPatientId, setSelectedPatientId] = useState<string>(
-    initialPrescription?.patientId ?? initialAppointment?.patientId ?? initialPatient?.id ?? patients[0]?.id ?? ""
+    initialPrescription?.patientId ??
+      initialAppointment?.patientId ??
+      initialPatient?.id ??
+      patients[0]?.id ??
+      ""
   );
   const selectedPatient = useMemo(
     () => patients.find((p) => p.id === selectedPatientId) ?? null,
@@ -169,21 +206,48 @@ export function PrescriptionEditorView({
     (initialPrescription?.investigations ?? []).join(", ")
   );
   const [clinicalAdvice, setClinicalAdvice] = useState(initialPrescription?.clinicalAdvice ?? "");
-  const [dietInstructions, setDietInstructions] = useState(initialPrescription?.dietInstructions ?? "");
+  const [dietInstructions, setDietInstructions] = useState(
+    initialPrescription?.dietInstructions ?? ""
+  );
   const [followUpDate, setFollowUpDate] = useState(initialPrescription?.followUpDate ?? "");
   const [doctorNotes, setDoctorNotes] = useState(initialPrescription?.doctorNotes ?? "");
+  const [consultationSummary, setConsultationSummary] = useState(
+    initialPrescription?.consultationSummary ?? ""
+  );
+
+  // Patient context summary preview inside editor
+  const [showPatientSummary, setShowPatientSummary] = useState(false);
+  const [loadingPatientSummary, setLoadingPatientSummary] = useState(false);
+  const [localPatientSummary, setLocalPatientSummary] = useState<PatientConsultationSummary | null>(
+    null
+  );
 
   // Autocomplete UI state
   const [activeDrugRow, setActiveDrugRow] = useState<string | null>(null);
   const [showDiagnosisList, setShowDiagnosisList] = useState(false);
 
-  // Voice & AI Consultation Assistant
+  // Hands-free Voice-to-Rx Studio state
   const [speechLang, setSpeechLang] = useState("en-IN");
+  const [autoFeedOnStop, setAutoFeedOnStop] = useState(true);
   const [isListening, setIsListening] = useState(false);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [audioLevels, setAudioLevels] = useState<number[]>(Array(18).fill(12));
   const [rawDictation, setRawDictation] = useState("");
-  const [aiStructuring, setAiStructuring] = useState(false);
-  const [aiDraft, setAiDraft] = useState<AIStructuredConsultation | null>(null);
+  const [liveInterim, setLiveInterim] = useState("");
+  const [aiProcessing, setAiProcessing] = useState(false);
+  const [aiUncertainties, setAiUncertainties] = useState<string[]>([]);
+  const [aiFilledSections, setAiFilledSections] = useState<Set<string>>(new Set());
+  const [undoSnapshot, setUndoSnapshot] = useState<FormSnapshot | null>(null);
+
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<BlobPart[]>([]);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const rawDictationRef = useRef(rawDictation);
+  rawDictationRef.current = rawDictation;
 
   // AI Clinical Safety Check
   const [safetyChecking, setSafetyChecking] = useState(false);
@@ -205,6 +269,24 @@ export function PrescriptionEditorView({
   const [showRevisionsModal, setShowRevisionsModal] = useState(false);
   const [uploading, setUploading] = useState(false);
 
+  const isLocked = (status === "approved" || status === "amended") && !isAmending;
+  const activeDrugs = useMemo(() => drugs.filter((d) => d.isActive), [drugs]);
+  const activeDiagnoses = useMemo(() => diagnoses.filter((d) => d.isActive), [diagnoses]);
+
+  const patientVisitsCount = useMemo(() => {
+    if (!selectedPatient) return 0;
+    return prescriptions.filter((p) => p.patientId === selectedPatient.id).length;
+  }, [prescriptions, selectedPatient]);
+
+  useEffect(() => {
+    if (!selectedPatient) {
+      setLocalPatientSummary(null);
+      return;
+    }
+    const cached = patientSummaries[selectedPatient.id] ?? null;
+    setLocalPatientSummary(cached);
+  }, [selectedPatient, patientSummaries]);
+
   // Sync medical history snapshot when selecting a new patient on fresh draft
   useEffect(() => {
     if (!initialPrescription && selectedPatient) {
@@ -216,17 +298,19 @@ export function PrescriptionEditorView({
     }
   }, [selectedPatient, initialPrescription]);
 
-  // Cleanup speech recognition on unmount
+  // Cleanup audio capture & timers on unmount
   useEffect(() => {
     return () => {
       recognitionRef.current?.stop();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        mediaRecorderRef.current.stop();
+      }
+      audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+      audioCtxRef.current?.close().catch(() => {});
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (timerRef.current) window.clearInterval(timerRef.current);
     };
   }, []);
-
-  const isLocked = (status === "approved" || status === "amended") && !isAmending;
-
-  const activeDrugs = useMemo(() => drugs.filter((d) => d.isActive), [drugs]);
-  const activeDiagnoses = useMemo(() => diagnoses.filter((d) => d.isActive), [diagnoses]);
 
   const matchingDiagnoses = useMemo(() => {
     const q = diagnosis.trim().toLowerCase();
@@ -243,64 +327,203 @@ export function PrescriptionEditorView({
     );
   }, [attachments, selectedPatient, rxId]);
 
-  const toggleVoiceDictation = () => {
-    if (isListening) {
-      recognitionRef.current?.stop();
-      setIsListening(false);
+  const handleLoadPatientSummary = async () => {
+    if (!selectedPatient) return;
+    if (localPatientSummary && localPatientSummary.prescriptionCountSnapshot === patientVisitsCount) {
+      setShowPatientSummary((v) => !v);
       return;
     }
-
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      notify("info", "Speech recognition is not supported in this browser. Type notes directly below.");
-      return;
+    setShowPatientSummary(true);
+    setLoadingPatientSummary(true);
+    try {
+      const summary = await generatePatientSummaryAi(selectedPatient.id, false);
+      setLocalPatientSummary(summary);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Could not load patient summary.");
+    } finally {
+      setLoadingPatientSummary(false);
     }
-
-    const rec = new SpeechRec();
-    rec.continuous = true;
-    rec.interimResults = true;
-    rec.lang = speechLang;
-
-    rec.onresult = (event) => {
-      let finalChunk = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        if (res.isFinal) {
-          finalChunk += `${res[0].transcript} `;
-        }
-      }
-      if (finalChunk.trim()) {
-        setRawDictation((prev) => (prev ? `${prev.trim()} ${finalChunk.trim()}` : finalChunk.trim()));
-      }
-    };
-
-    rec.onerror = (ev) => {
-      setIsListening(false);
-      notify("error", `Voice capture stopped (${ev.error}). You can continue typing manually.`);
-    };
-    rec.onend = () => {
-      setIsListening(false);
-    };
-
-    recognitionRef.current = rec;
-    rec.start();
-    setIsListening(true);
   };
 
-  const handleStructureWithAi = async () => {
-    if (rawDictation.trim().length < 5) {
-      notify("error", "Enter or dictate consultation notes before running AI structuring.");
+  const captureSnapshot = (): FormSnapshot => ({
+    chiefComplaints,
+    symptoms,
+    medicalHistorySnapshot,
+    clinicalExamination,
+    vitals: { ...vitals },
+    diagnosis,
+    icd10Code,
+    medicines: medicines.map((m) => ({ ...m })),
+    investigationsText,
+    clinicalAdvice,
+    dietInstructions,
+    followUpDate,
+    doctorNotes,
+    consultationSummary,
+  });
+
+  const handleUndoAutoFill = () => {
+    if (!undoSnapshot) return;
+    setChiefComplaints(undoSnapshot.chiefComplaints);
+    setSymptoms(undoSnapshot.symptoms);
+    setMedicalHistorySnapshot(undoSnapshot.medicalHistorySnapshot);
+    setClinicalExamination(undoSnapshot.clinicalExamination);
+    setVitals(undoSnapshot.vitals);
+    setDiagnosis(undoSnapshot.diagnosis);
+    setIcd10Code(undoSnapshot.icd10Code);
+    setMedicines(undoSnapshot.medicines);
+    setInvestigationsText(undoSnapshot.investigationsText);
+    setClinicalAdvice(undoSnapshot.clinicalAdvice);
+    setDietInstructions(undoSnapshot.dietInstructions);
+    setFollowUpDate(undoSnapshot.followUpDate);
+    setDoctorNotes(undoSnapshot.doctorNotes);
+    setConsultationSummary(undoSnapshot.consultationSummary);
+    setUndoSnapshot(null);
+    setAiFilledSections(new Set());
+    setAiUncertainties([]);
+    notify("info", "Reverted last AI auto-fill.");
+  };
+
+  const applyStructuredIntoEditor = (structured: AIStructuredConsultation) => {
+    setUndoSnapshot(captureSnapshot());
+    const filled = new Set<string>();
+
+    // 1. Vitals
+    if (structured.vitals) {
+      const v = structured.vitals;
+      const hasAnyVital = Boolean(v.bp || v.pulse || v.temp || v.weight || v.height || v.spo2);
+      if (hasAnyVital) {
+        setVitals((prev) => ({
+          bp: v.bp || prev.bp || "",
+          pulse: v.pulse || prev.pulse || "",
+          temp: v.temp || prev.temp || "",
+          weight: v.weight || prev.weight || "",
+          height: v.height || prev.height || "",
+          spo2: v.spo2 || prev.spo2 || "",
+        }));
+        filled.add("vitals");
+      }
+    }
+
+    // 2. Chief Complaints & Symptoms
+    if (structured.chiefComplaints?.trim()) {
+      setChiefComplaints(structured.chiefComplaints.trim());
+      filled.add("complaints");
+    }
+    const combinedSymptoms = [
+      structured.symptoms?.trim(),
+      structured.patientReportedHistory?.trim()
+        ? `History: ${structured.patientReportedHistory.trim()}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    if (combinedSymptoms) {
+      setSymptoms(combinedSymptoms);
+      filled.add("complaints");
+    }
+
+    // 3. Examination
+    if (structured.doctorObservedFindings?.trim()) {
+      setClinicalExamination(structured.doctorObservedFindings.trim());
+      filled.add("examination");
+    }
+
+    // 4. Diagnosis + Master matching
+    if (structured.mentionedDiagnosis?.trim()) {
+      const spokenDx = structured.mentionedDiagnosis.trim();
+      const matchedDx = activeDiagnoses.find(
+        (d) =>
+          d.name.toLowerCase() === spokenDx.toLowerCase() ||
+          d.name.toLowerCase().includes(spokenDx.toLowerCase())
+      );
+      setDiagnosis(matchedDx?.name || spokenDx);
+      setIcd10Code(structured.mentionedIcd10?.trim() || matchedDx?.icd10Code || icd10Code);
+      filled.add("diagnosis");
+    }
+
+    // 5. Medicines + Drug Master enrichment
+    if (Array.isArray(structured.draftMedicines) && structured.draftMedicines.length > 0) {
+      const mappedMeds: MedicineItem[] = structured.draftMedicines
+        .filter((dm) => dm.medicineName?.trim())
+        .map((dm) => {
+          const q = dm.medicineName.trim().toLowerCase();
+          const matched = activeDrugs.find(
+            (d) =>
+              d.brandName.toLowerCase() === q ||
+              d.genericName.toLowerCase() === q ||
+              d.brandName.toLowerCase().includes(q) ||
+              q.includes(d.brandName.toLowerCase())
+          );
+          return {
+            id: newId("med"),
+            medicineName: matched?.brandName || dm.medicineName.trim(),
+            genericName: dm.genericName?.trim() || matched?.genericName || "",
+            brand: matched?.brandName || dm.medicineName.trim(),
+            strength: dm.strength?.trim() || matched?.strength || "",
+            dosage: dm.dosage?.trim() || (matched?.dosageForm ? `1 ${matched.dosageForm.toLowerCase()}` : "1 tab"),
+            route: dm.route?.trim() || matched?.route || "Oral",
+            frequency: dm.frequency?.trim() || matched?.defaultFrequency || "",
+            duration: dm.duration?.trim() || matched?.defaultDuration || "",
+            quantity: dm.quantity?.trim() || "",
+            foodTiming: dm.foodTiming?.trim() || matched?.defaultTiming || "After food",
+            instructions: dm.instructions?.trim() || "",
+          };
+        });
+
+      if (mappedMeds.length > 0) {
+        setMedicines((prev) => {
+          const existing = prev.filter((m) => m.medicineName.trim().length > 0);
+          return existing.length === 0 ? mappedMeds : [...existing, ...mappedMeds];
+        });
+        filled.add("medicines");
+      }
+    }
+
+    // 6. Investigations, Advice, Diet, Follow-up, Doctor Notes, Summary
+    if (Array.isArray(structured.investigations) && structured.investigations.length > 0) {
+      setInvestigationsText(structured.investigations.join(", "));
+      filled.add("advice");
+    }
+    if (structured.clinicalAdvice?.trim()) {
+      setClinicalAdvice(structured.clinicalAdvice.trim());
+      filled.add("advice");
+    }
+    if (structured.dietInstructions?.trim()) {
+      setDietInstructions(structured.dietInstructions.trim());
+      filled.add("advice");
+    }
+    if (structured.followUpSuggestion?.trim()) {
+      const f = structured.followUpSuggestion.trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(f)) {
+        setFollowUpDate(f);
+        filled.add("advice");
+      }
+    }
+    if (structured.doctorNotes?.trim()) {
+      setDoctorNotes(structured.doctorNotes.trim());
+      filled.add("advice");
+    }
+    if (structured.consultationSummary?.trim()) {
+      setConsultationSummary(structured.consultationSummary.trim());
+    }
+
+    setAiUncertainties(Array.isArray(structured.uncertainties) ? structured.uncertainties : []);
+    setAiFilledSections(filled);
+  };
+
+  const runAiFromText = async (notesText: string) => {
+    const cleaned = notesText.trim();
+    if (cleaned.length < 3) {
+      notify("error", "Speak or enter consultation notes first.");
       return;
     }
-    setAiStructuring(true);
+    setAiProcessing(true);
     try {
       const structured = await structureConsultationAi({
-        rawNotes: rawDictation,
+        rawNotes: cleaned,
         language: SPEECH_LANGUAGES.find((l) => l.code === speechLang)?.label ?? speechLang,
+        todayIso: new Date().toISOString().slice(0, 10),
         patientContext: {
           age: selectedPatient?.age,
           gender: selectedPatient?.gender,
@@ -308,63 +531,208 @@ export function PrescriptionEditorView({
           existingConditions: selectedPatient?.existingConditions ?? "",
         },
       });
-      setAiDraft(structured);
-      notify("success", "AI structured draft ready for your clinical review.");
+      applyStructuredIntoEditor(structured);
+      notify("success", "Prescription fields automatically populated from consultation.");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Could not structure consultation.");
     } finally {
-      setAiStructuring(false);
+      setAiProcessing(false);
     }
   };
 
-  const acceptAiClinicalSections = () => {
-    if (!aiDraft) return;
-    if (aiDraft.chiefComplaints) setChiefComplaints(aiDraft.chiefComplaints);
-    const combinedSymptoms = [
-      aiDraft.symptoms,
-      aiDraft.patientReportedHistory ? `Patient-reported history: ${aiDraft.patientReportedHistory}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
-    if (combinedSymptoms) setSymptoms(combinedSymptoms);
-    if (aiDraft.doctorObservedFindings) setClinicalExamination(aiDraft.doctorObservedFindings);
-    if (aiDraft.mentionedDiagnosis) setDiagnosis(aiDraft.mentionedDiagnosis);
-    if (aiDraft.mentionedIcd10) setIcd10Code(aiDraft.mentionedIcd10);
-    if (aiDraft.investigations?.length) {
-      setInvestigationsText(aiDraft.investigations.join(", "));
+  const stopAudioMeterAndStream = () => {
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
     }
-    if (aiDraft.clinicalAdvice) setClinicalAdvice(aiDraft.clinicalAdvice);
-    if (aiDraft.dietInstructions) setDietInstructions(aiDraft.dietInstructions);
-    if (aiDraft.followUpSuggestion && /^\d{4}-\d{2}-\d{2}$/.test(aiDraft.followUpSuggestion)) {
-      setFollowUpDate(aiDraft.followUpSuggestion);
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
     }
-    notify("success", "Accepted structured clinical fields into editor.");
+    audioCtxRef.current?.close().catch(() => {});
+    audioCtxRef.current = null;
+    audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+    audioStreamRef.current = null;
+    setAudioLevels(Array(18).fill(12));
   };
 
-  const acceptAiMedicine = (m: AIStructuredConsultation["draftMedicines"][number], index: number) => {
-    const newMed: MedicineItem = {
-      id: newId("med"),
-      medicineName: m.medicineName || "",
-      genericName: m.genericName || "",
-      brand: m.medicineName || "",
-      strength: m.strength || "",
-      dosage: m.dosage || "",
-      route: m.route || "Oral",
-      frequency: m.frequency || "",
-      duration: m.duration || "",
-      quantity: "",
-      foodTiming: m.foodTiming || "",
-      instructions: m.instructions || "",
+  const startVoiceConsultation = async () => {
+    if (isListening || aiProcessing) return;
+    setLiveInterim("");
+    setRecordingSeconds(0);
+    audioChunksRef.current = [];
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
     };
-    setMedicines((prev) => {
-      const cleaned = prev.length === 1 && !prev[0].medicineName.trim() ? [] : prev;
-      return [...cleaned, newMed];
-    });
-    if (aiDraft) {
-      setAiDraft({
-        ...aiDraft,
-        draftMedicines: aiDraft.draftMedicines.filter((_, idx) => idx !== index),
+    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    let startedMicAudio = false;
+    try {
+      if (navigator.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioStreamRef.current = stream;
+        startedMicAudio = true;
+
+        // Live waveform analyzer
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          audioCtxRef.current = ctx;
+          const src = ctx.createMediaStreamSource(stream);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 64;
+          src.connect(analyser);
+          const data = new Uint8Array(analyser.frequencyBinCount);
+          const tick = () => {
+            analyser.getByteFrequencyData(data);
+            const bars: number[] = [];
+            for (let i = 0; i < 18; i++) {
+              const val = data[i] ?? 0;
+              bars.push(Math.max(12, Math.min(100, Math.round((val / 255) * 100))));
+            }
+            setAudioLevels(bars);
+            animFrameRef.current = requestAnimationFrame(tick);
+          };
+          tick();
+        }
+
+        // MediaRecorder for Gemini native transcription
+        const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+        const chosenType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
+        const recorder = chosenType ? new MediaRecorder(stream, { mimeType: chosenType }) : new MediaRecorder(stream);
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
+          }
+        };
+        mediaRecorderRef.current = recorder;
+        recorder.start(250);
+      }
+    } catch {
+      // Microphone MediaRecorder denied or unavailable; fall back to SpeechRecognition if available
+    }
+
+    if (SpeechRec) {
+      try {
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = speechLang;
+        rec.onresult = (event) => {
+          let finalChunk = "";
+          let interimChunk = "";
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const res = event.results[i];
+            if (res.isFinal) {
+              finalChunk += `${res[0].transcript} `;
+            } else {
+              interimChunk += res[0].transcript;
+            }
+          }
+          setLiveInterim(interimChunk.trim());
+          if (finalChunk.trim()) {
+            setRawDictation((prev) =>
+              prev ? `${prev.trim()} ${finalChunk.trim()}` : finalChunk.trim()
+            );
+          }
+        };
+        rec.onerror = () => {
+          // Audio MediaRecorder continues seamlessly even if browser SpeechRecognition errors
+        };
+        rec.onend = () => {
+          setLiveInterim("");
+        };
+        recognitionRef.current = rec;
+        rec.start();
+      } catch {
+        // Ignore SpeechRec init failures when MediaRecorder is running
+      }
+    }
+
+    if (!startedMicAudio && !SpeechRec) {
+      notify("info", "Microphone access is unavailable. You can type or paste consultation notes directly below.");
+      return;
+    }
+
+    setIsListening(true);
+    timerRef.current = window.setInterval(() => {
+      setRecordingSeconds((s) => s + 1);
+    }, 1000);
+  };
+
+  const stopVoiceConsultation = async () => {
+    if (!isListening) return;
+    setIsListening(false);
+    setLiveInterim("");
+
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    recognitionRef.current = null;
+
+    const recorder = mediaRecorderRef.current;
+    let audioBlob: Blob | null = null;
+    if (recorder && recorder.state !== "inactive") {
+      audioBlob = await new Promise<Blob | null>((resolve) => {
+        recorder.onstop = () => {
+          const mime = recorder.mimeType || "audio/webm";
+          const blob =
+            audioChunksRef.current.length > 0
+              ? new Blob(audioChunksRef.current, { type: mime })
+              : null;
+          resolve(blob);
+        };
+        recorder.stop();
       });
+    }
+    mediaRecorderRef.current = null;
+    stopAudioMeterAndStream();
+
+    if (!autoFeedOnStop) return;
+
+    // Prefer Gemini studio audio transcription + structuring when audio blob is present,
+    // and fall back cleanly to SpeechRecognition transcript if needed.
+    const speechText = rawDictationRef.current.trim();
+    if (audioBlob && audioBlob.size > 1500) {
+      setAiProcessing(true);
+      try {
+        const res = await voiceToPrescriptionAi(audioBlob, {
+          language: SPEECH_LANGUAGES.find((l) => l.code === speechLang)?.label ?? speechLang,
+          todayIso: new Date().toISOString().slice(0, 10),
+          patientContext: {
+            age: selectedPatient?.age,
+            gender: selectedPatient?.gender,
+            allergies: selectedPatient?.allergies ?? [],
+            existingConditions: selectedPatient?.existingConditions ?? "",
+          },
+        });
+        if (res.transcript) {
+          setRawDictation((prev) =>
+            prev.trim() && speechText.length > res.transcript.length
+              ? prev
+              : res.transcript
+          );
+        }
+        applyStructuredIntoEditor(res.structured);
+        notify("success", "Voice captured and digital prescription auto-populated.");
+        return;
+      } catch (err) {
+        if (speechText.length >= 4) {
+          await runAiFromText(speechText);
+          return;
+        }
+        notify("error", err instanceof Error ? err.message : "Could not process voice audio.");
+      } finally {
+        setAiProcessing(false);
+      }
+    } else if (speechText.length >= 3) {
+      await runAiFromText(speechText);
+    } else {
+      notify("info", "No speech captured. Try speaking closer to your microphone or type notes below.");
     }
   };
 
@@ -468,6 +836,7 @@ export function PrescriptionEditorView({
       dietInstructions,
       followUpDate,
       doctorNotes,
+      consultationSummary,
       status,
       safetyAlerts: safetyResult?.alerts ?? [],
       approvedAt,
@@ -502,6 +871,7 @@ export function PrescriptionEditorView({
       setVersion(saved.version);
       if (saved.approvedAt) setApprovedAt(saved.approvedAt);
       if (saved.approvedByUid) setApprovedByUid(saved.approvedByUid);
+      if (saved.consultationSummary) setConsultationSummary(saved.consultationSummary);
 
       notify(
         "success",
@@ -567,7 +937,6 @@ export function PrescriptionEditorView({
   const handleWhatsAppShare = () => {
     if (!selectedPatient) return;
     const phoneDigits = selectedPatient.mobile.replace(/\D/g, "");
-    // Privacy-first: never put sensitive clinical diagnosis/medicines in public query URL
     const text = `Hello ${selectedPatient.fullName}, your prescription ${rxNumber || ""} from ${clinic.name} (${member.name}) has been finalized.${
       followUpDate ? ` Next follow-up is scheduled for ${followUpDate}.` : ""
     } Please collect or request your secure PDF copy from the clinic desk.`;
@@ -589,14 +958,20 @@ export function PrescriptionEditorView({
               {rxNumber || "New Consultation"}
             </span>
             <span aria-hidden="true">·</span>
-            <span className={
-              status === "approved"
-                ? "text-emerald-700 font-semibold"
+            <span
+              className={
+                status === "approved"
+                  ? "text-emerald-700 font-semibold"
+                  : status === "amended"
+                  ? "text-sky-700 font-semibold"
+                  : "text-amber-700 font-semibold"
+              }
+            >
+              {status === "approved"
+                ? "Approved & Signed"
                 : status === "amended"
-                ? "text-sky-700 font-semibold"
-                : "text-amber-700 font-semibold"
-            }>
-              {status === "approved" ? "Approved & Signed" : status === "amended" ? `Amended v${version}` : "Editable Draft"}
+                ? `Amended v${version}`
+                : "Editable Draft"}
             </span>
             {approvedAt && (
               <>
@@ -716,7 +1091,187 @@ export function PrescriptionEditorView({
         </div>
       )}
 
-      {/* Section 1: Patient Selector & Allergy Alert Strip */}
+      {/* Voice-First Clinical Studio — From Doctor's Voice to Digital Prescription */}
+      {!isLocked && canPrescribe && (
+        <section className="bg-slate-900 text-white rounded-xl border border-slate-800 p-6 space-y-5">
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-5">
+            <div className="space-y-1.5 max-w-2xl">
+              <div className="text-xs font-medium text-teal-400">
+                Hands-Free Clinical Dictation
+              </div>
+              <h2
+                className="text-xl sm:text-2xl font-semibold tracking-tight text-white"
+                style={{ textWrap: "balance" }}
+              >
+                From Doctor&apos;s Voice to Digital Prescription
+              </h2>
+              <p className="text-sm text-slate-300 leading-relaxed">
+                Speak naturally in English or Indian languages — vitals, complaints, examination,
+                diagnosis, medicines, investigations, and follow-up date populate automatically with zero typing.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <select
+                value={speechLang}
+                onChange={(e) => setSpeechLang(e.target.value)}
+                disabled={isListening || aiProcessing}
+                aria-label="Consultation speech language"
+                className="px-3 py-2 text-xs font-medium bg-slate-800 text-slate-100 border border-slate-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
+              >
+                {SPEECH_LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none px-2.5 py-2 border border-slate-800 rounded-lg bg-slate-800/60">
+                <input
+                  type="checkbox"
+                  checked={autoFeedOnStop}
+                  onChange={(e) => setAutoFeedOnStop(e.target.checked)}
+                  className="accent-teal-500"
+                />
+                <span className="whitespace-nowrap">Auto-fill on stop</span>
+              </label>
+
+              {!isListening ? (
+                <button
+                  type="button"
+                  onClick={startVoiceConsultation}
+                  disabled={aiProcessing}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-teal-600 hover:bg-teal-500 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Mic className="w-4 h-4" />
+                  <span>{aiProcessing ? "Extracting Rx..." : "Speak Consultation"}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={stopVoiceConsultation}
+                  className="inline-flex items-center gap-2.5 px-5 py-2.5 text-sm font-medium text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>Stop &amp; Auto-Fill Rx</span>
+                  <span className="font-mono text-xs tabular-nums opacity-90">
+                    {formatTimer(recordingSeconds)}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Live Acoustic Waveform & Transcript Preview */}
+          {(isListening || aiProcessing) && (
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4 min-w-0">
+                <div className="flex items-end gap-1 h-8 shrink-0" aria-hidden="true">
+                  {audioLevels.map((lvl, idx) => (
+                    <span
+                      key={idx}
+                      className={`w-1 rounded-sm transition-all duration-75 ${
+                        aiProcessing ? "bg-teal-400/70" : "bg-teal-400"
+                      }`}
+                      style={{ height: `${aiProcessing ? 35 + ((idx * 17) % 55) : lvl}%` }}
+                    />
+                  ))}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-teal-300">
+                    {aiProcessing
+                      ? "Transcribing speech and populating prescription fields..."
+                      : "Listening — speak patient complaints, vitals, diagnosis, and medicines"}
+                  </div>
+                  {liveInterim && (
+                    <div className="text-xs text-slate-300 truncate mt-0.5">{liveInterim}</div>
+                  )}
+                </div>
+              </div>
+              {isListening && (
+                <div className="text-xs font-mono text-slate-400 tabular-nums shrink-0">
+                  Elapsed {formatTimer(recordingSeconds)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Editable Spoken Transcript / Quick Paste Box */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="voice-transcript-box"
+                className="text-xs font-medium text-slate-300"
+              >
+                Captured Consultation Speech (auto-filled when you speak — or paste/edit notes)
+              </label>
+              <div className="flex items-center gap-2">
+                {undoSnapshot && (
+                  <button
+                    type="button"
+                    onClick={handleUndoAutoFill}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-300 hover:text-white border border-slate-700 rounded-md"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Undo Auto-Fill</span>
+                  </button>
+                )}
+                {rawDictation.trim().length > 0 && !isListening && (
+                  <button
+                    type="button"
+                    onClick={() => runAiFromText(rawDictation)}
+                    disabled={aiProcessing}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium text-teal-200 bg-teal-950/80 border border-teal-700/70 hover:bg-teal-900 rounded-md whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>{aiProcessing ? "Processing..." : "Auto-Fill All Fields"}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <textarea
+              id="voice-transcript-box"
+              rows={2}
+              value={rawDictation}
+              onChange={(e) => setRawDictation(e.target.value)}
+              placeholder="Click 'Speak Consultation' and say e.g.: 'BP 126 over 82, pulse 78, temp 100.4, SpO2 98%, weight 68 kg. Patient has fever and throat pain for 3 days, mild pharyngeal congestion on exam, acute URI, Tab Dolo 650 1 tab twice daily for 3 days after food, Tab Azithral 500 once daily before food for 3 days, warm saline gargles, follow up after 5 days.'"
+              className="w-full px-3.5 py-2.5 text-sm bg-slate-950/60 text-slate-100 placeholder:text-slate-500 border border-slate-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-500"
+            />
+          </div>
+
+          {/* Post-Auto-Fill Summary & Uncertainties Strip */}
+          {(consultationSummary || aiUncertainties.length > 0) && (
+            <div className="pt-3 border-t border-slate-800 space-y-2.5 text-xs">
+              {consultationSummary && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-slate-200">
+                  <div>
+                    <span className="font-semibold text-teal-300">Encounter Summary: </span>
+                    <span>{consultationSummary}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRunSafetyCheck}
+                    disabled={safetyChecking}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-900 bg-amber-300 hover:bg-amber-200 rounded-md whitespace-nowrap shrink-0"
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    <span>{safetyChecking ? "Checking..." : "Verify Drug Safety"}</span>
+                  </button>
+                </div>
+              )}
+              {aiUncertainties.length > 0 && (
+                <div className="text-amber-200/95 bg-amber-950/40 border border-amber-800/50 rounded-md p-2.5">
+                  <strong className="text-amber-200">Doctor Review Needed:</strong>{" "}
+                  {aiUncertainties.join(" · ")}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Section 1: Patient Selector, Allergy Alert & Prior Consultation Summary */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
           <div className="md:col-span-2">
@@ -736,196 +1291,114 @@ export function PrescriptionEditorView({
             </select>
           </div>
           <div className="text-xs text-slate-600">
-            <div>Consulting Doctor: <strong className="text-slate-900">{member.name}</strong></div>
+            <div>
+              Consulting Doctor: <strong className="text-slate-900">{member.name}</strong>
+            </div>
             <div className="mt-0.5 tabular-nums">
-              {member.qualifications || "Physician"}{member.registrationNumber ? ` · Reg: ${member.registrationNumber}` : ""}
+              {member.qualifications || "Physician"}
+              {member.registrationNumber ? ` · Reg: ${member.registrationNumber}` : ""}
             </div>
           </div>
         </div>
 
         {selectedPatient && (
-          <div className="pt-3 border-t border-slate-200 flex flex-wrap gap-x-6 gap-y-2 text-xs">
-            <div>
-              <span className="text-slate-500">Allergies: </span>
-              <span className={selectedPatient.allergies?.length ? "text-red-700 font-semibold" : "text-slate-700"}>
-                {selectedPatient.allergies?.length ? selectedPatient.allergies.join(", ") : "None documented"}
-              </span>
-            </div>
-            <div>
-              <span className="text-slate-500">Conditions: </span>
-              <span className="text-slate-800">{selectedPatient.existingConditions || "None"}</span>
-            </div>
-            {selectedPatient.bloodGroup && (
+          <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap gap-x-6 gap-y-2">
               <div>
-                <span className="text-slate-500">Blood Group: </span>
-                <span className="text-slate-800 font-medium">{selectedPatient.bloodGroup}</span>
+                <span className="text-slate-500">Allergies: </span>
+                <span
+                  className={
+                    selectedPatient.allergies?.length
+                      ? "text-red-700 font-semibold"
+                      : "text-slate-700"
+                  }
+                >
+                  {selectedPatient.allergies?.length
+                    ? selectedPatient.allergies.join(", ")
+                    : "None documented"}
+                </span>
               </div>
+              <div>
+                <span className="text-slate-500">Conditions: </span>
+                <span className="text-slate-800">
+                  {selectedPatient.existingConditions || "None"}
+                </span>
+              </div>
+              {selectedPatient.bloodGroup && (
+                <div>
+                  <span className="text-slate-500">Blood Group: </span>
+                  <span className="text-slate-800 font-medium">{selectedPatient.bloodGroup}</span>
+                </div>
+              )}
+              <div className="tabular-nums">
+                <span className="text-slate-500">Prior Visits: </span>
+                <span className="text-slate-800 font-medium">{patientVisitsCount}</span>
+              </div>
+            </div>
+
+            {patientVisitsCount > 0 && (
+              <button
+                type="button"
+                onClick={handleLoadPatientSummary}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 border border-teal-200 rounded-lg hover:bg-teal-50 whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {showPatientSummary ? "Hide Consultation Summary" : "View AI Consultation Summary"}
+                </span>
+                {showPatientSummary ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
             )}
+          </div>
+        )}
+
+        {showPatientSummary && selectedPatient && (
+          <div className="pt-4 border-t border-slate-200 text-xs space-y-3">
+            {loadingPatientSummary ? (
+              <div className="text-slate-500">Synthesizing prior consultations for {selectedPatient.fullName}...</div>
+            ) : localPatientSummary ? (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
+                <p className="text-slate-800 leading-relaxed">{localPatientSummary.executiveSummary}</p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200">
+                  <div>
+                    <div className="font-semibold text-slate-700">Active / Past Diagnoses</div>
+                    <div className="mt-1 text-slate-600">
+                      {localPatientSummary.activeDiagnoses.length
+                        ? localPatientSummary.activeDiagnoses.join(", ")
+                        : "None recorded"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-700">Recent Medications</div>
+                    <div className="mt-1 text-slate-600">
+                      {localPatientSummary.currentMedications.length
+                        ? localPatientSummary.currentMedications.join(", ")
+                        : "None recorded"}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-slate-700">Vitals &amp; Alerts</div>
+                    <div className="mt-1 text-slate-600">{localPatientSummary.keyVitalsTrend}</div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
           </div>
         )}
       </div>
 
-      {/* AI Voice Dictation & Consultation Structuring (Separate AI Draft Zone) */}
-      {!isLocked && canPrescribe && (
-        <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Sparkles className="w-4 h-4 text-teal-700" />
-                <span>AI Consultation Assistant (Voice Dictation &amp; Draft Structuring)</span>
-              </div>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Dictate in English or Indian languages. AI structures only what you state — you review and accept before finalizing.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={speechLang}
-                onChange={(e) => setSpeechLang(e.target.value)}
-                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-              >
-                {SPEECH_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={toggleVoiceDictation}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                  isListening
-                    ? "bg-red-600 text-white border-red-600"
-                    : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-                }`}
-              >
-                {isListening ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                <span>{isListening ? "Stop Dictation" : "Voice Dictate"}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleStructureWithAi}
-                disabled={aiStructuring || !rawDictation.trim()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg whitespace-nowrap"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{aiStructuring ? "Structuring..." : "Structure with AI"}</span>
-              </button>
-            </div>
-          </div>
-
-          <textarea
-            rows={3}
-            value={rawDictation}
-            onChange={(e) => setRawDictation(e.target.value)}
-            placeholder="Dictate or type raw notes: e.g., '34yo male complains of fever and dry cough for 3 days, mild throat congestion on exam, BP 120/80, suspect acute URI, Tab Dolo 650 SOS for 3 days, warm saline gargles, follow up after 5 days'"
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
-          />
-
-          {aiDraft && (
-            <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="text-xs font-semibold text-slate-800">
-                  AI-Generated Draft (Unverified — Doctor Review Required)
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={acceptAiClinicalSections}
-                    className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
-                  >
-                    Accept Clinical Sections
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAiDraft(null)}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-600 border border-slate-300 rounded-lg bg-white hover:bg-slate-50"
-                  >
-                    Dismiss AI Draft
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <span className="font-medium text-slate-700">Patient-Reported Complaints &amp; Symptoms: </span>
-                  <span className="text-slate-600">
-                    {[aiDraft.chiefComplaints, aiDraft.symptoms, aiDraft.patientReportedHistory].filter(Boolean).join(" · ") || "—"}
-                  </span>
-                </div>
-                <div>
-                  <span className="font-medium text-slate-700">Doctor-Observed Findings: </span>
-                  <span className="text-slate-600">{aiDraft.doctorObservedFindings || "None stated"}</span>
-                </div>
-                <div>
-                  <span className="font-medium text-slate-700">Mentioned Diagnosis: </span>
-                  <span className="text-slate-600">
-                    {aiDraft.mentionedDiagnosis || "None explicitly stated"}{" "}
-                    {aiDraft.mentionedIcd10 ? `(${aiDraft.mentionedIcd10})` : ""}
-                  </span>
-                </div>
-                <div>
-                  <span className="font-medium text-slate-700">Advice &amp; Diet: </span>
-                  <span className="text-slate-600">
-                    {[aiDraft.clinicalAdvice, aiDraft.dietInstructions].filter(Boolean).join(" · ") || "—"}
-                  </span>
-                </div>
-              </div>
-
-              {aiDraft.uncertainties && aiDraft.uncertainties.length > 0 && (
-                <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md p-2.5">
-                  <strong>Clarifications / Missing Info:</strong> {aiDraft.uncertainties.join(" · ")}
-                </div>
-              )}
-
-              {aiDraft.draftMedicines && aiDraft.draftMedicines.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-700">
-                    Medicines Extracted from Your Notes (Accept individually):
-                  </div>
-                  <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-lg">
-                    {aiDraft.draftMedicines.map((dm, idx) => (
-                      <div key={`${dm.medicineName}-${idx}`} className="p-2.5 flex items-center justify-between gap-3 text-xs">
-                        <div>
-                          <span className="font-semibold text-slate-900">{dm.medicineName}</span>{" "}
-                          <span className="text-slate-600">
-                            {[dm.strength, dm.dosage, dm.frequency, dm.duration, dm.foodTiming].filter(Boolean).join(" · ")}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => acceptAiMedicine(dm, idx)}
-                            className="px-2.5 py-1 text-xs font-medium text-teal-700 border border-teal-200 rounded hover:bg-teal-50"
-                          >
-                            Accept
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setAiDraft({
-                                ...aiDraft,
-                                draftMedicines: aiDraft.draftMedicines.filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="px-2 py-1 text-xs text-slate-500 hover:text-red-600"
-                          >
-                            Reject
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Clinical Vitals */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-slate-900">Vitals</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">Vitals</h2>
+          {aiFilledSections.has("vitals") && (
+            <span className="text-xs font-medium text-teal-700">Auto-filled from voice</span>
+          )}
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
             { key: "bp" as const, label: "BP (mmHg)", placeholder: "120/80" },
@@ -952,6 +1425,17 @@ export function PrescriptionEditorView({
 
       {/* Clinical Complaints, Examination & Diagnosis */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Clinical Assessment &amp; Diagnosis
+          </h2>
+          {(aiFilledSections.has("complaints") ||
+            aiFilledSections.has("examination") ||
+            aiFilledSections.has("diagnosis")) && (
+            <span className="text-xs font-medium text-teal-700">Auto-filled from voice</span>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Chief Complaints</label>
@@ -974,7 +1458,9 @@ export function PrescriptionEditorView({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Medical History Snapshot</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Medical History Snapshot
+            </label>
             <textarea
               rows={2}
               disabled={isLocked}
@@ -984,7 +1470,9 @@ export function PrescriptionEditorView({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Clinical Examination</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Clinical Examination
+            </label>
             <textarea
               rows={2}
               disabled={isLocked}
@@ -1009,7 +1497,7 @@ export function PrescriptionEditorView({
                 setDiagnosis(e.target.value);
                 setShowDiagnosisList(true);
               }}
-              placeholder="Search Diagnosis Master or enter clinical diagnosis..."
+              placeholder="Search Diagnosis Master or speak diagnosis..."
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
             />
             {showDiagnosisList && !isLocked && matchingDiagnoses.length > 0 && (
@@ -1033,7 +1521,9 @@ export function PrescriptionEditorView({
             )}
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">ICD-10 Code (Optional)</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              ICD-10 Code (Optional)
+            </label>
             <input
               type="text"
               disabled={isLocked}
@@ -1050,9 +1540,14 @@ export function PrescriptionEditorView({
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">Rx Medications</h2>
+            <div className="flex items-center gap-3">
+              <h2 className="text-base font-semibold text-slate-900">Rx Medications</h2>
+              {aiFilledSections.has("medicines") && (
+                <span className="text-xs font-medium text-teal-700">Auto-filled from voice</span>
+              )}
+            </div>
             <p className="text-xs text-slate-500">
-              Type to search Drug Master or enter custom medicine entries.
+              Speak medicines or search Drug Master for instant regimen defaults.
             </p>
           </div>
           {!isLocked && canPrescribe && (
@@ -1096,7 +1591,9 @@ export function PrescriptionEditorView({
             return (
               <div key={med.id} className="border border-slate-200 rounded-lg p-3.5 space-y-3 bg-slate-50/50">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-mono font-medium text-slate-500">Medicine #{index + 1}</span>
+                  <span className="text-xs font-mono font-medium text-slate-500 tabular-nums">
+                    Medicine #{index + 1}
+                  </span>
                   {!isLocked && canPrescribe && (
                     <div className="flex items-center gap-2">
                       <button
@@ -1122,13 +1619,20 @@ export function PrescriptionEditorView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                   <div className="relative lg:col-span-2">
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Medicine Name *</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Medicine Name *
+                    </label>
                     <input
                       type="text"
                       disabled={isLocked}
                       value={med.medicineName}
                       onFocus={() => setActiveDrugRow(med.id)}
-                      onBlur={() => setTimeout(() => setActiveDrugRow((cur) => (cur === med.id ? null : cur)), 180)}
+                      onBlur={() =>
+                        setTimeout(
+                          () => setActiveDrugRow((cur) => (cur === med.id ? null : cur)),
+                          180
+                        )
+                      }
                       onChange={(e) => {
                         updateMedicineField(med.id, "medicineName", e.target.value);
                         setActiveDrugRow(med.id);
@@ -1156,7 +1660,9 @@ export function PrescriptionEditorView({
                     )}
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Generic Name</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Generic Name
+                    </label>
                     <input
                       type="text"
                       disabled={isLocked}
@@ -1166,7 +1672,9 @@ export function PrescriptionEditorView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Strength</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Strength
+                    </label>
                     <input
                       type="text"
                       disabled={isLocked}
@@ -1180,7 +1688,9 @@ export function PrescriptionEditorView({
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Dosage</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Dosage
+                    </label>
                     <input
                       type="text"
                       disabled={isLocked}
@@ -1191,7 +1701,9 @@ export function PrescriptionEditorView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Route</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Route
+                    </label>
                     <select
                       disabled={isLocked}
                       value={med.route ?? "Oral"}
@@ -1208,7 +1720,9 @@ export function PrescriptionEditorView({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Frequency</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Frequency
+                    </label>
                     <input
                       type="text"
                       disabled={isLocked}
@@ -1219,7 +1733,9 @@ export function PrescriptionEditorView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Duration</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Duration
+                    </label>
                     <input
                       type="text"
                       disabled={isLocked}
@@ -1230,7 +1746,9 @@ export function PrescriptionEditorView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Quantity</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Quantity
+                    </label>
                     <input
                       type="text"
                       disabled={isLocked}
@@ -1241,7 +1759,9 @@ export function PrescriptionEditorView({
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-medium text-slate-600 mb-1">Before / After Food</label>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Before / After Food
+                    </label>
                     <select
                       disabled={isLocked}
                       value={med.foodTiming ?? "After food"}
@@ -1280,10 +1800,16 @@ export function PrescriptionEditorView({
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <AlertTriangle className="w-4 h-4 text-amber-600" />
                 <span>
-                  AI Clinical Safety Check ({safetyResult.checkStatus === "partial" ? "Partial Verification — Missing Info" : "Review Complete"})
+                  AI Clinical Safety Check (
+                  {safetyResult.checkStatus === "partial"
+                    ? "Partial Verification — Missing Info"
+                    : "Review Complete"}
+                  )
                 </span>
               </div>
-              <span className="text-xs text-slate-500">Decision support only — doctor verification required</span>
+              <span className="text-xs text-slate-500">
+                Decision support only — doctor verification required
+              </span>
             </div>
 
             {safetyResult.alerts.length === 0 ? (
@@ -1293,7 +1819,10 @@ export function PrescriptionEditorView({
             ) : (
               <div className="space-y-2">
                 {safetyResult.alerts.map((al: SafetyAlert, idx: number) => (
-                  <div key={`${al.title}-${idx}`} className="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-1">
+                  <div
+                    key={`${al.title}-${idx}`}
+                    className="bg-white border border-slate-200 rounded-lg p-3 text-xs space-y-1"
+                  >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span
                         className={`font-semibold ${
@@ -1321,60 +1850,87 @@ export function PrescriptionEditorView({
         )}
       </div>
 
-      {/* Investigations, Advice, Diet, Follow-Up & Doctor Notes */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">
-            Lab Investigations (comma-separated)
-          </label>
-          <input
-            type="text"
-            disabled={isLocked}
-            value={investigationsText}
-            onChange={(e) => setInvestigationsText(e.target.value)}
-            placeholder="e.g., CBC, CRP, Fasting Blood Sugar"
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
-          />
+      {/* Investigations, Advice, Diet, Follow-Up & Summary */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Investigations, Advice &amp; Follow-up
+          </h2>
+          {aiFilledSections.has("advice") && (
+            <span className="text-xs font-medium text-teal-700">Auto-filled from voice</span>
+          )}
         </div>
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">Follow-up Date</label>
-          <input
-            type="date"
-            disabled={isLocked}
-            value={followUpDate}
-            onChange={(e) => setFollowUpDate(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">Clinical Advice</label>
-          <textarea
-            rows={2}
-            disabled={isLocked}
-            value={clinicalAdvice}
-            onChange={(e) => setClinicalAdvice(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
-          />
-        </div>
-        <div>
-          <label className="block text-xs font-medium text-slate-700 mb-1">Diet &amp; Lifestyle Instructions</label>
-          <textarea
-            rows={2}
-            disabled={isLocked}
-            value={dietInstructions}
-            onChange={(e) => setDietInstructions(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
-          />
-        </div>
-        <div className="md:col-span-2">
-          <label className="block text-xs font-medium text-slate-700 mb-1">Private Doctor Notes (Internal)</label>
-          <textarea
-            rows={2}
-            disabled={isLocked}
-            value={doctorNotes}
-            onChange={(e) => setDoctorNotes(e.target.value)}
-            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
-          />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Lab Investigations (comma-separated)
+            </label>
+            <input
+              type="text"
+              disabled={isLocked}
+              value={investigationsText}
+              onChange={(e) => setInvestigationsText(e.target.value)}
+              placeholder="e.g., CBC, CRP, Fasting Blood Sugar"
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Follow-up Date</label>
+            <input
+              type="date"
+              disabled={isLocked}
+              value={followUpDate}
+              onChange={(e) => setFollowUpDate(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Clinical Advice</label>
+            <textarea
+              rows={2}
+              disabled={isLocked}
+              value={clinicalAdvice}
+              onChange={(e) => setClinicalAdvice(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Diet &amp; Lifestyle Instructions
+            </label>
+            <textarea
+              rows={2}
+              disabled={isLocked}
+              value={dietInstructions}
+              onChange={(e) => setDietInstructions(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Consultation Summary (Shown in Patient Chart)
+            </label>
+            <textarea
+              rows={2}
+              disabled={isLocked}
+              value={consultationSummary}
+              onChange={(e) => setConsultationSummary(e.target.value)}
+              placeholder="Auto-generated concise summary of this visit..."
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Private Doctor Notes (Internal)
+            </label>
+            <textarea
+              rows={2}
+              disabled={isLocked}
+              value={doctorNotes}
+              onChange={(e) => setDoctorNotes(e.target.value)}
+              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg disabled:bg-slate-50"
+            />
+          </div>
         </div>
       </div>
 
@@ -1382,8 +1938,12 @@ export function PrescriptionEditorView({
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">Attached Reports &amp; Documents</h2>
-            <p className="text-xs text-slate-500">Private encrypted-access files linked to this patient and prescription.</p>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Attached Reports &amp; Documents
+            </h2>
+            <p className="text-xs text-slate-500">
+              Private authenticated files linked to this patient and prescription.
+            </p>
           </div>
           {selectedPatient && (
             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 border border-teal-200 rounded-lg hover:bg-teal-50 cursor-pointer">
@@ -1405,7 +1965,10 @@ export function PrescriptionEditorView({
         ) : (
           <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
             {rxAttachments.map((att) => (
-              <div key={att.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm">
+              <div
+                key={att.id}
+                className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-sm"
+              >
                 <div className="flex items-center gap-2 min-w-0">
                   <FileText className="w-4 h-4 text-slate-400 shrink-0" />
                   <span className="truncate text-slate-800">{att.fileName}</span>
@@ -1441,8 +2004,14 @@ export function PrescriptionEditorView({
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl max-w-lg w-full p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">Revision History · {rxNumber}</h3>
-              <button type="button" onClick={() => setShowRevisionsModal(false)} className="text-slate-400 hover:text-slate-600">
+              <h3 className="text-base font-semibold text-slate-900">
+                Revision History · {rxNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRevisionsModal(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1453,11 +2022,15 @@ export function PrescriptionEditorView({
                 {revisions.map((rev) => (
                   <div key={rev.id} className="py-3 text-xs space-y-1">
                     <div className="flex items-center justify-between font-medium text-slate-900">
-                      <span>Version {rev.version} · {rev.changedByName || "Doctor"}</span>
+                      <span>
+                        Version {rev.version} · {rev.changedByName || "Doctor"}
+                      </span>
                     </div>
                     <p className="text-slate-600">{rev.changeReason}</p>
                     {rev.snapshotSummary && (
-                      <p className="font-mono text-[11px] text-slate-500 break-words">{rev.snapshotSummary}</p>
+                      <p className="font-mono text-[11px] text-slate-500 break-words">
+                        {rev.snapshotSummary}
+                      </p>
                     )}
                   </div>
                 ))}

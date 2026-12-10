@@ -9,6 +9,7 @@ import type {
   DrugMaster,
   FollowUp,
   Patient,
+  PatientConsultationSummary,
   Prescription,
   PrescriptionRevision,
   PrescriptionTemplate,
@@ -90,6 +91,7 @@ export interface ClinicBundle {
   templates: PrescriptionTemplate[];
   attachments: AttachmentMeta[];
   followUps: FollowUp[];
+  patientSummaries: Record<string, PatientConsultationSummary>;
 }
 
 export async function getAuthStatus(): Promise<{
@@ -350,6 +352,7 @@ export async function deleteAttachment(storageKey: string): Promise<void> {
 export async function structureConsultationAi(payload: {
   rawNotes: string;
   language: string;
+  todayIso?: string;
   patientContext: {
     age?: number;
     gender?: string;
@@ -365,6 +368,55 @@ export async function structureConsultationAi(payload: {
     }
   );
   return res.structured;
+}
+
+export async function voiceToPrescriptionAi(
+  audioBlob: Blob,
+  payload: {
+    language: string;
+    todayIso?: string;
+    patientContext: {
+      age?: number;
+      gender?: string;
+      allergies?: string[];
+      existingConditions?: string;
+    };
+  }
+): Promise<{ transcript: string; structured: AIStructuredConsultation }> {
+  const formData = new FormData();
+  const ext = audioBlob.type.includes("mp4")
+    ? "m4a"
+    : audioBlob.type.includes("ogg")
+    ? "ogg"
+    : "webm";
+  formData.append("audio", audioBlob, `consultation.${ext}`);
+  formData.append("language", payload.language);
+  if (payload.todayIso) {
+    formData.append("todayIso", payload.todayIso);
+  }
+  formData.append("patientContext", JSON.stringify(payload.patientContext));
+
+  return apiFetch<{ transcript: string; structured: AIStructuredConsultation }>(
+    "/api/ai/voice-to-prescription",
+    {
+      method: "POST",
+      body: formData,
+    }
+  );
+}
+
+export async function generatePatientSummaryAi(
+  patientId: string,
+  forceRefresh = false
+): Promise<PatientConsultationSummary> {
+  const res = await apiFetch<{ summary: PatientConsultationSummary }>(
+    "/api/ai/patient-summary",
+    {
+      method: "POST",
+      body: JSON.stringify({ patientId, forceRefresh }),
+    }
+  );
+  return res.summary;
 }
 
 export async function runSafetyCheckAi(payload: {

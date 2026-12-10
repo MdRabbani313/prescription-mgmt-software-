@@ -1,11 +1,13 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import {
   AlertCircle,
   Download,
   FileText,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   UserPlus,
@@ -15,6 +17,7 @@ import {
   createPatient,
   deleteAttachment,
   downloadAttachment,
+  generatePatientSummaryAi,
   updatePatient,
   uploadAttachment,
 } from "../lib/apiClient";
@@ -22,6 +25,7 @@ import type {
   AttachmentMeta,
   ClinicMember,
   Patient,
+  PatientConsultationSummary,
   Prescription,
 } from "../types";
 
@@ -31,6 +35,8 @@ interface PatientsViewProps {
   patients: Patient[];
   prescriptions: Prescription[];
   attachments: AttachmentMeta[];
+  patientSummaries: Record<string, PatientConsultationSummary>;
+  onSummaryUpdated: (summary: PatientConsultationSummary) => void;
   onRefresh: () => Promise<void>;
   onStartPrescription: (patient: Patient) => void;
   onReusePrescription: (rx: Prescription) => void;
@@ -39,11 +45,12 @@ interface PatientsViewProps {
 }
 
 export function PatientsView({
-  clinicId,
   member,
   patients,
   prescriptions,
   attachments,
+  patientSummaries,
+  onSummaryUpdated,
   onRefresh,
   onStartPrescription,
   onReusePrescription,
@@ -58,6 +65,7 @@ export function PatientsView({
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [summaryLoadingId, setSummaryLoadingId] = useState<string | null>(null);
 
   // Form fields
   const [fullName, setFullName] = useState("");
@@ -99,6 +107,52 @@ export function PatientsView({
     if (!selectedPatient) return [];
     return attachments.filter((a) => a.patientId === selectedPatient.id);
   }, [attachments, selectedPatient]);
+
+  const selectedSummary = selectedPatient ? patientSummaries[selectedPatient.id] ?? null : null;
+
+  // Automatically generate/refresh AI consultation summary whenever a patient is selected
+  useEffect(() => {
+    if (!selectedPatient) return;
+    const existing = patientSummaries[selectedPatient.id];
+    const isUpToDate =
+      existing && existing.prescriptionCountSnapshot === patientPrescriptions.length;
+    if (isUpToDate) return;
+
+    let cancelled = false;
+    setSummaryLoadingId(selectedPatient.id);
+    generatePatientSummaryAi(selectedPatient.id, false)
+      .then((summary) => {
+        if (!cancelled) {
+          onSummaryUpdated(summary);
+        }
+      })
+      .catch(() => {
+        // Silent fallback if AI key isn't configured yet; user can still click Refresh Summary
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setSummaryLoadingId((cur) => (cur === selectedPatient.id ? null : cur));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPatient, patientPrescriptions.length, patientSummaries, onSummaryUpdated]);
+
+  const handleRefreshSummary = async () => {
+    if (!selectedPatient) return;
+    setSummaryLoadingId(selectedPatient.id);
+    try {
+      const summary = await generatePatientSummaryAi(selectedPatient.id, true);
+      onSummaryUpdated(summary);
+      notify("success", `Updated consultation summary for ${selectedPatient.fullName}.`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Could not generate consultation summary.");
+    } finally {
+      setSummaryLoadingId(null);
+    }
+  };
 
   const duplicateWarning = useMemo(() => {
     if (!showForm) return null;
@@ -152,7 +206,10 @@ export function PatientsView({
       return;
     }
     if (duplicateWarning) {
-      notify("error", `Duplicate patient detected: ${duplicateWarning.fullName} (${duplicateWarning.patientCode}) already uses this mobile number.`);
+      notify(
+        "error",
+        `Duplicate patient detected: ${duplicateWarning.fullName} (${duplicateWarning.patientCode}) already uses this mobile number.`
+      );
       return;
     }
 
@@ -182,7 +239,10 @@ export function PatientsView({
         ? await updatePatient(editingPatient.id, payload)
         : await createPatient(payload);
 
-      notify("success", editingPatient ? "Patient record updated." : `Patient registered (${saved.patientCode}).`);
+      notify(
+        "success",
+        editingPatient ? "Patient record updated." : `Patient registered (${saved.patientCode}).`
+      );
       setShowForm(false);
       setSelectedPatientId(saved.id);
       await onRefresh();
@@ -231,9 +291,11 @@ export function PatientsView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">Patients</h1>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
+            Patients &amp; Consultation Summaries
+          </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Search registry by name, mobile, or patient ID and inspect clinical history.
+            Search registry, review AI longitudinal consultation summaries for every patient, and inspect Rx history.
           </p>
         </div>
         {canWritePatient && (
@@ -250,7 +312,7 @@ export function PatientsView({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Patient Directory List */}
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="lg:col-span-4 bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="p-4 border-b border-slate-200">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -269,27 +331,37 @@ export function PatientsView({
               {patients.length === 0 ? "No patients registered yet." : "No matching patients found."}
             </div>
           ) : (
-            <div className="divide-y divide-slate-200 max-h-[620px] overflow-y-auto">
+            <div className="divide-y divide-slate-200 max-h-[720px] overflow-y-auto">
               {filteredPatients.map((p) => {
                 const active = selectedPatient?.id === p.id;
+                const rxList = prescriptions.filter((rx) => rx.patientId === p.id);
+                const latestRx = rxList[0];
                 return (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => setSelectedPatientId(p.id)}
                     className={`w-full text-left px-4 py-3.5 transition-colors ${
-                      active ? "bg-teal-50/70" : "hover:bg-slate-50"
+                      active ? "bg-teal-50/80" : "hover:bg-slate-50"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900 truncate">{p.fullName}</span>
+                      <span className="text-sm font-semibold text-slate-900 truncate">
+                        {p.fullName}
+                      </span>
                       <span className="text-xs font-mono text-slate-500 tabular-nums shrink-0">
                         {p.patientCode}
                       </span>
                     </div>
                     <div className="mt-1 text-xs text-slate-600 tabular-nums">
                       {p.age}y / {p.gender} · {p.mobile}
-                      {p.bloodGroup ? ` · ${p.bloodGroup}` : ""}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-500 truncate tabular-nums">
+                      {rxList.length === 0
+                        ? "0 consultations"
+                        : `${rxList.length} ${rxList.length === 1 ? "visit" : "visits"} · ${
+                            latestRx?.diagnosis || latestRx?.chiefComplaints || "General OPD"
+                          }`}
                     </div>
                     {p.allergies && p.allergies.length > 0 && (
                       <div className="mt-1 text-xs text-red-700 font-medium truncate">
@@ -303,8 +375,8 @@ export function PatientsView({
           )}
         </div>
 
-        {/* Patient Profile & History */}
-        <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {/* Patient Profile, AI Consultation Summary & History */}
+        <div className="lg:col-span-8 bg-white border border-slate-200 rounded-xl overflow-hidden">
           {!selectedPatient ? (
             <div className="p-12 text-center text-sm text-slate-500">
               Select a patient from the directory or register a new patient.
@@ -343,7 +415,7 @@ export function PatientsView({
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      <span>New Rx</span>
+                      <span>New Voice Rx</span>
                     </button>
                   )}
                 </div>
@@ -353,7 +425,13 @@ export function PatientsView({
               <div className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
                 <div>
                   <div className="text-xs font-medium text-slate-500">Known Allergies</div>
-                  <div className={`mt-1 ${selectedPatient.allergies?.length ? "text-red-700 font-medium" : "text-slate-700"}`}>
+                  <div
+                    className={`mt-1 ${
+                      selectedPatient.allergies?.length
+                        ? "text-red-700 font-medium"
+                        : "text-slate-700"
+                    }`}
+                  >
                     {selectedPatient.allergies?.length
                       ? selectedPatient.allergies.join(", ")
                       : "No known drug allergies recorded"}
@@ -375,9 +453,133 @@ export function PatientsView({
                   <div className="text-xs font-medium text-slate-500">Contact &amp; Emergency</div>
                   <div className="mt-1 text-slate-800">
                     {selectedPatient.address || "—"}
-                    {selectedPatient.emergencyContact ? ` · Emergency: ${selectedPatient.emergencyContact}` : ""}
+                    {selectedPatient.emergencyContact
+                      ? ` · Emergency: ${selectedPatient.emergencyContact}`
+                      : ""}
                   </div>
                 </div>
+              </div>
+
+              {/* AI Consultation Summary for this Patient */}
+              <div className="p-6 bg-slate-50/70 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-teal-700 shrink-0" />
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      AI Consultation Summary
+                    </h3>
+                    {selectedSummary?.updatedAt && (
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        · Updated {new Date(selectedSummary.updatedAt).toLocaleDateString()}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRefreshSummary}
+                    disabled={summaryLoadingId === selectedPatient.id}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-700 bg-white border border-teal-200 rounded-lg hover:bg-teal-50 disabled:opacity-50 whitespace-nowrap self-start sm:self-auto"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        summaryLoadingId === selectedPatient.id ? "animate-spin" : ""
+                      }`}
+                    />
+                    <span>
+                      {summaryLoadingId === selectedPatient.id ? "Summarizing..." : "Refresh Summary"}
+                    </span>
+                  </button>
+                </div>
+
+                {summaryLoadingId === selectedPatient.id && !selectedSummary ? (
+                  <div className="space-y-2 py-2">
+                    <div className="h-4 bg-slate-200 rounded w-3/4" />
+                    <div className="h-4 bg-slate-200 rounded w-1/2" />
+                  </div>
+                ) : selectedSummary ? (
+                  <div className="space-y-4">
+                    <p className="text-sm text-slate-800 leading-relaxed">
+                      {selectedSummary.executiveSummary}
+                    </p>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-200 text-xs">
+                      <div>
+                        <div className="font-semibold text-slate-700">Diagnoses Tracked</div>
+                        <div className="mt-1 text-slate-600 leading-relaxed">
+                          {selectedSummary.activeDiagnoses.length > 0
+                            ? selectedSummary.activeDiagnoses.join(" · ")
+                            : "No diagnoses recorded yet"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-semibold text-slate-700">Current / Recent Meds</div>
+                        <div className="mt-1 text-slate-600 leading-relaxed">
+                          {selectedSummary.currentMedications.length > 0
+                            ? selectedSummary.currentMedications.join(" · ")
+                            : "No prescriptions issued yet"}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="font-semibold text-slate-700">Vitals &amp; Follow-up Notes</div>
+                        <div className="mt-1 text-slate-600 leading-relaxed">
+                          {selectedSummary.keyVitalsTrend}
+                          {selectedSummary.clinicalAlertsAndFollowUps
+                            ? ` — ${selectedSummary.clinicalAlertsAndFollowUps}`
+                            : ""}
+                        </div>
+                      </div>
+                    </div>
+
+                    {selectedSummary.visitTimeline.length > 0 && (
+                      <div className="pt-3 border-t border-slate-200 space-y-2">
+                        <div className="text-xs font-semibold text-slate-700">
+                          Visit-by-Visit Summary Timeline
+                        </div>
+                        <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-lg">
+                          {selectedSummary.visitTimeline.map((vt, idx) => {
+                            const matchedRx = patientPrescriptions.find(
+                              (r) => r.rxNumber === vt.rxNumber
+                            );
+                            return (
+                              <div
+                                key={`${vt.rxNumber}-${idx}`}
+                                className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 font-medium text-slate-900">
+                                    <span className="font-mono text-slate-500 tabular-nums">
+                                      {vt.date || "—"}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono text-teal-700 tabular-nums">
+                                      {vt.rxNumber}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="truncate">{vt.headline}</span>
+                                  </div>
+                                  <div className="text-slate-600 mt-0.5">{vt.outcomeOrPlan}</div>
+                                </div>
+                                {matchedRx && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenPrescription(matchedRx)}
+                                    className="text-xs font-medium text-teal-700 hover:text-teal-800 whitespace-nowrap shrink-0"
+                                  >
+                                    Open Rx
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-600">
+                    Click &ldquo;Refresh Summary&rdquo; to generate an AI clinical summary across this patient&apos;s visits.
+                  </p>
+                )}
               </div>
 
               {/* Prescription History */}
@@ -388,27 +590,41 @@ export function PatientsView({
                   </h3>
                 </div>
                 {patientPrescriptions.length === 0 ? (
-                  <p className="text-sm text-slate-500">No consultations recorded for this patient yet.</p>
+                  <p className="text-sm text-slate-500">
+                    No consultations recorded for this patient yet.
+                  </p>
                 ) : (
                   <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
                     {patientPrescriptions.map((rx) => (
-                      <div key={rx.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div
+                        key={rx.id}
+                        className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 text-sm font-medium text-slate-900">
                             <span className="font-mono tabular-nums">{rx.rxNumber}</span>
                             <span className="text-xs text-slate-500">·</span>
-                            <span className={
-                              rx.status === "approved"
-                                ? "text-xs text-emerald-700 font-medium"
+                            <span
+                              className={
+                                rx.status === "approved"
+                                  ? "text-xs text-emerald-700 font-medium"
+                                  : rx.status === "amended"
+                                  ? "text-xs text-sky-700 font-medium"
+                                  : "text-xs text-amber-700 font-medium"
+                              }
+                            >
+                              {rx.status === "approved"
+                                ? "Approved"
                                 : rx.status === "amended"
-                                ? "text-xs text-sky-700 font-medium"
-                                : "text-xs text-amber-700 font-medium"
-                            }>
-                              {rx.status === "approved" ? "Approved" : rx.status === "amended" ? `Amended v${rx.version}` : "Draft"}
+                                ? `Amended v${rx.version}`
+                                : "Draft"}
                             </span>
                           </div>
                           <div className="text-xs text-slate-600 mt-0.5 truncate">
-                            {rx.diagnosis || rx.chiefComplaints || "General consultation"} · {(rx.medicines ?? []).length} medicines
+                            {rx.consultationSummary ||
+                              `${rx.diagnosis || rx.chiefComplaints || "General consultation"} · ${
+                                (rx.medicines ?? []).length
+                              } medicines`}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -463,13 +679,17 @@ export function PatientsView({
                 ) : (
                   <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
                     {patientAttachments.map((att) => (
-                      <div key={att.id} className="px-3.5 py-2.5 flex items-center justify-between gap-3">
+                      <div
+                        key={att.id}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                      >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <FileText className="w-4 h-4 text-slate-400 shrink-0" />
                           <div className="min-w-0">
                             <div className="text-sm text-slate-800 truncate">{att.fileName}</div>
                             <div className="text-xs text-slate-500 tabular-nums">
-                              {(att.fileSize / 1024).toFixed(1)} KB · Uploaded by {att.uploadedByName || "Staff"}
+                              {(att.fileSize / 1024).toFixed(1)} KB · Uploaded by{" "}
+                              {att.uploadedByName || "Staff"}
                             </div>
                           </div>
                         </div>
@@ -509,7 +729,9 @@ export function PatientsView({
           <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 space-y-5 my-8">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-semibold text-slate-900">
-                {editingPatient ? `Edit Patient · ${editingPatient.patientCode}` : "Register New Patient"}
+                {editingPatient
+                  ? `Edit Patient · ${editingPatient.patientCode}`
+                  : "Register New Patient"}
               </h2>
               <button
                 type="button"
@@ -524,7 +746,9 @@ export function PatientsView({
               <div className="flex items-start gap-2.5 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                 <div>
-                  Existing patient found with this mobile number: <strong>{duplicateWarning.fullName}</strong> ({duplicateWarning.patientCode}). Please select the existing record to avoid duplicates.
+                  Existing patient found with this mobile number:{" "}
+                  <strong>{duplicateWarning.fullName}</strong> ({duplicateWarning.patientCode}).
+                  Please select the existing record to avoid duplicates.
                 </div>
               </div>
             )}
@@ -532,7 +756,9 @@ export function PatientsView({
             <form onSubmit={handleSavePatient} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Full Name *
+                  </label>
                   <input
                     type="text"
                     required
@@ -542,7 +768,9 @@ export function PatientsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Age (years) *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Age (years) *
+                  </label>
                   <input
                     type="number"
                     min={0}
@@ -554,7 +782,9 @@ export function PatientsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Date of Birth</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Date of Birth
+                  </label>
                   <input
                     type="date"
                     value={dob}
@@ -575,7 +805,9 @@ export function PatientsView({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Mobile Number *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Mobile Number *
+                  </label>
                   <input
                     type="tel"
                     required
@@ -595,7 +827,9 @@ export function PatientsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Blood Group</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Blood Group
+                  </label>
                   <select
                     value={bloodGroup}
                     onChange={(e) => setBloodGroup(e.target.value)}
@@ -625,7 +859,9 @@ export function PatientsView({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Existing Conditions</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Existing Conditions
+                  </label>
                   <input
                     type="text"
                     value={existingConditions}
@@ -635,7 +871,9 @@ export function PatientsView({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Medical History</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Medical History
+                  </label>
                   <textarea
                     rows={2}
                     value={medicalHistory}
@@ -653,7 +891,9 @@ export function PatientsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Emergency Contact</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Emergency Contact
+                  </label>
                   <input
                     type="text"
                     value={emergencyContact}

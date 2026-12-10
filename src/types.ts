@@ -159,6 +159,7 @@ export interface Prescription {
   version: number;
   parentPrescriptionId?: string;
   safetyAlerts?: SafetyAlert[];
+  consultationSummary?: string;
   approvedAt?: string;
   approvedByUid?: string;
   createdBy: string;
@@ -276,12 +277,15 @@ export interface AIStructuredConsultation {
   symptoms: string;
   patientReportedHistory: string;
   doctorObservedFindings: string;
+  vitals?: Vitals;
   mentionedDiagnosis: string;
   mentionedIcd10: string;
   investigations: string[];
   clinicalAdvice: string;
   dietInstructions: string;
   followUpSuggestion: string;
+  doctorNotes?: string;
+  consultationSummary?: string;
   uncertainties: string[];
   draftMedicines: Array<{
     medicineName: string;
@@ -291,6 +295,7 @@ export interface AIStructuredConsultation {
     route: string;
     frequency: string;
     duration: string;
+    quantity?: string;
     foodTiming: string;
     instructions: string;
   }>;
@@ -300,4 +305,21 @@ export interface AISafetyCheckResult {
   checkStatus: "completed" | "partial";
   disclaimer: string;
   alerts: SafetyAlert[];
+}
+
+export interface PatientConsultationSummary {
+  patientId: string;
+  executiveSummary: string;
+  activeDiagnoses: string[];
+  currentMedications: string[];
+  keyVitalsTrend: string;
+  clinicalAlertsAndFollowUps: string;
+  visitTimeline: Array<{
+    date: string;
+    rxNumber: string;
+    headline: string;
+    outcomeOrPlan: string;
+  }>;
+  prescriptionCountSnapshot: number;
+  updatedAt: string;
 }
