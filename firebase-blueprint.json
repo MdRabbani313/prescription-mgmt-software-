@@ -1,0 +1,366 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user account metadata and active clinic pointer.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "defaultClinicId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "Clinic": {
+      "title": "Clinic",
+      "description": "Medical clinic or hospital tenant profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 400 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "registrationPrefix": { "type": "string", "maxLength": 20 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ClinicMember": {
+      "title": "Clinic Member",
+      "description": "Role-based clinic staff member (Super Admin, Doctor, Receptionist, Assistant).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["super_admin", "doctor", "receptionist", "assistant"] },
+        "qualifications": { "type": "string", "maxLength": 160 },
+        "registrationNumber": { "type": "string", "maxLength": 80 },
+        "specialization": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "signatureText": { "type": "string", "maxLength": 120 },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "email", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "ClinicInvite": {
+      "title": "Clinic Staff Invite",
+      "description": "Email-bound invitation for clinic staff onboarding.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "clinicId": { "type": "string", "maxLength": 128 },
+        "clinicName": { "type": "string", "maxLength": 160 },
+        "email": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "doctor", "receptionist", "assistant"] },
+        "qualifications": { "type": "string", "maxLength": 160 },
+        "registrationNumber": { "type": "string", "maxLength": 80 },
+        "specialization": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "claimed", "revoked"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clinicId", "email", "role", "status", "createdBy", "createdAt"]
+    },
+    "Patient": {
+      "title": "Patient",
+      "description": "Clinic-scoped patient demographic and clinical baseline record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientCode": { "type": "string", "maxLength": 40 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "age": { "type": "number" },
+        "dob": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "mobile": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 400 },
+        "bloodGroup": { "type": "string", "maxLength": 10 },
+        "allergies": { "type": "array" },
+        "medicalHistory": { "type": "string", "maxLength": 2000 },
+        "existingConditions": { "type": "string", "maxLength": 1000 },
+        "emergencyContact": { "type": "string", "maxLength": 160 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "patientCode", "fullName", "age", "gender", "mobile", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "OPD appointment booking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "patientName": { "type": "string", "maxLength": 160 },
+        "patientCode": { "type": "string", "maxLength": 40 },
+        "doctorUid": { "type": "string", "maxLength": 128 },
+        "doctorName": { "type": "string", "maxLength": 120 },
+        "appointmentDate": { "type": "string", "maxLength": 20 },
+        "appointmentTime": { "type": "string", "maxLength": 20 },
+        "consultationType": { "type": "string", "maxLength": 60 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Pending", "Confirmed", "Completed", "Cancelled"] },
+        "prescriptionId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "patientId", "doctorUid", "appointmentDate", "appointmentTime", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "Prescription": {
+      "title": "Prescription",
+      "description": "OPD consultation and prescription document with vitals, diagnosis, medicines, and approval state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "rxNumber": { "type": "string", "maxLength": 40 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "patientCode": { "type": "string", "maxLength": 40 },
+        "patientName": { "type": "string", "maxLength": 160 },
+        "patientAge": { "type": "number" },
+        "patientGender": { "type": "string", "maxLength": 20 },
+        "patientMobile": { "type": "string", "maxLength": 30 },
+        "doctorUid": { "type": "string", "maxLength": 128 },
+        "doctorName": { "type": "string", "maxLength": 120 },
+        "doctorQualifications": { "type": "string", "maxLength": 160 },
+        "doctorRegNumber": { "type": "string", "maxLength": 80 },
+        "appointmentId": { "type": "string", "maxLength": 128 },
+        "chiefComplaints": { "type": "string", "maxLength": 2000 },
+        "symptoms": { "type": "string", "maxLength": 2000 },
+        "medicalHistorySnapshot": { "type": "string", "maxLength": 2000 },
+        "clinicalExamination": { "type": "string", "maxLength": 2000 },
+        "vitals": { "type": "object" },
+        "diagnosis": { "type": "string", "maxLength": 500 },
+        "icd10Code": { "type": "string", "maxLength": 30 },
+        "medicines": { "type": "array" },
+        "investigations": { "type": "array" },
+        "clinicalAdvice": { "type": "string", "maxLength": 2000 },
+        "dietInstructions": { "type": "string", "maxLength": 2000 },
+        "followUpDate": { "type": "string", "maxLength": 20 },
+        "doctorNotes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["draft", "approved", "amended"] },
+        "version": { "type": "number" },
+        "parentPrescriptionId": { "type": "string", "maxLength": 128 },
+        "safetyAlerts": { "type": "array" },
+        "approvedAt": { "type": "string", "maxLength": 40 },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "rxNumber", "patientId", "doctorUid", "status", "version", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PrescriptionRevision": {
+      "title": "Prescription Revision",
+      "description": "Immutable revision log for approved prescription amendments.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "prescriptionId": { "type": "string", "maxLength": 128 },
+        "version": { "type": "number" },
+        "changeReason": { "type": "string", "maxLength": 500 },
+        "snapshotSummary": { "type": "string", "maxLength": 4000 },
+        "changedByUid": { "type": "string", "maxLength": 128 },
+        "changedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "prescriptionId", "version", "changedByUid", "createdAt"]
+    },
+    "DrugMaster": {
+      "title": "Drug Master Item",
+      "description": "Clinic formulary medicine entry for autocomplete and safety checking.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "brandName": { "type": "string", "maxLength": 160 },
+        "genericName": { "type": "string", "maxLength": 160 },
+        "strength": { "type": "string", "maxLength": 80 },
+        "formulation": { "type": "string", "maxLength": 80 },
+        "dosageForm": { "type": "string", "maxLength": 80 },
+        "route": { "type": "string", "maxLength": 60 },
+        "defaultFrequency": { "type": "string", "maxLength": 60 },
+        "defaultDuration": { "type": "string", "maxLength": 60 },
+        "defaultTiming": { "type": "string", "maxLength": 60 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "brandName", "genericName", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "DiagnosisMaster": {
+      "title": "Diagnosis Master Item",
+      "description": "Clinic ICD-10 diagnosis entry for autocomplete.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 200 },
+        "icd10Code": { "type": "string", "maxLength": 30 },
+        "category": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "icd10Code", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PrescriptionTemplate": {
+      "title": "Prescription Template",
+      "description": "Customizable print/PDF template configuration.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "pageSize": { "type": "string", "enum": ["A4", "A5"] },
+        "pageColor": { "type": "string", "maxLength": 20 },
+        "textColor": { "type": "string", "maxLength": 20 },
+        "accentColor": { "type": "string", "maxLength": 20 },
+        "fontFamily": { "type": "string", "maxLength": 80 },
+        "fontSize": { "type": "number" },
+        "headerText": { "type": "string", "maxLength": 400 },
+        "footerText": { "type": "string", "maxLength": 400 },
+        "showVitals": { "type": "boolean" },
+        "showDiagnosis": { "type": "boolean" },
+        "showInvestigations": { "type": "boolean" },
+        "isDefault": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "pageSize", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AttachmentMeta": {
+      "title": "Prescription Attachment Metadata",
+      "description": "Private attachment reference stored on protected server storage.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "prescriptionId": { "type": "string", "maxLength": 128 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "fileSize": { "type": "number" },
+        "storageKey": { "type": "string", "maxLength": 200 },
+        "uploadedByUid": { "type": "string", "maxLength": 128 },
+        "uploadedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "patientId", "fileName", "mimeType", "fileSize", "storageKey", "uploadedByUid", "createdAt"]
+    },
+    "FollowUp": {
+      "title": "Patient Follow-Up",
+      "description": "Scheduled follow-up and reminder communication record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "patientId": { "type": "string", "maxLength": 128 },
+        "patientName": { "type": "string", "maxLength": 160 },
+        "patientMobile": { "type": "string", "maxLength": 30 },
+        "prescriptionId": { "type": "string", "maxLength": 128 },
+        "rxNumber": { "type": "string", "maxLength": 40 },
+        "doctorUid": { "type": "string", "maxLength": 128 },
+        "doctorName": { "type": "string", "maxLength": 120 },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Scheduled", "Completed", "Missed", "Cancelled"] },
+        "reminderChannel": { "type": "string", "maxLength": 40 },
+        "reminderStatus": { "type": "string", "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "patientId", "doctorUid", "dueDate", "status", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Append-only security and clinical audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "actorRole": { "type": "string", "maxLength": 40 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetType": { "type": "string", "maxLength": 60 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "action", "targetType", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile."
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ClinicInvite" },
+      "description": "Email-bound staff invitations."
+    },
+    "/clinics/{clinicId}": {
+      "schema": { "$ref": "#/entities/Clinic" },
+      "description": "Clinic tenant metadata."
+    },
+    "/clinics/{clinicId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/ClinicMember" },
+      "description": "Clinic staff memberships and roles."
+    },
+    "/clinics/{clinicId}/patients/{patientId}": {
+      "schema": { "$ref": "#/entities/Patient" },
+      "description": "Clinic-scoped patient records."
+    },
+    "/clinics/{clinicId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Clinic-scoped OPD appointments."
+    },
+    "/clinics/{clinicId}/prescriptions/{prescriptionId}": {
+      "schema": { "$ref": "#/entities/Prescription" },
+      "description": "Clinic-scoped prescriptions and clinical consultations."
+    },
+    "/clinics/{clinicId}/prescriptions/{prescriptionId}/revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/PrescriptionRevision" },
+      "description": "Immutable prescription revision audit snapshots."
+    },
+    "/clinics/{clinicId}/drugs/{drugId}": {
+      "schema": { "$ref": "#/entities/DrugMaster" },
+      "description": "Clinic drug master database."
+    },
+    "/clinics/{clinicId}/diagnoses/{diagnosisId}": {
+      "schema": { "$ref": "#/entities/DiagnosisMaster" },
+      "description": "Clinic diagnosis master database."
+    },
+    "/clinics/{clinicId}/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/PrescriptionTemplate" },
+      "description": "Prescription print/PDF templates."
+    },
+    "/clinics/{clinicId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/AttachmentMeta" },
+      "description": "Metadata for private uploaded documents."
+    },
+    "/clinics/{clinicId}/followUps/{followUpId}": {
+      "schema": { "$ref": "#/entities/FollowUp" },
+      "description": "Scheduled follow-up visits and reminder logs."
+    },
+    "/clinics/{clinicId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only clinic audit trail."
+    }
+  }
+}

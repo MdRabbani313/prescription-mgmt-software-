@@ -1,0 +1,6 @@
+{
+  "name": "EVD Rx — Prescription Management",
+  "description": "AI-assisted OPD prescription management software for clinics and doctors with voice dictation, clinical safety checks, and customizable PDF printing.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
